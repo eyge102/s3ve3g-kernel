@@ -5,7 +5,8 @@
 set -e
 DEFCONFIG=${1:-s3neo_defconfig}
 export ARCH=arm
-export CROSS_COMPILE=${CROSS_COMPILE:-../arm-linux-androideabi-4.9/bin/arm-linux-androideabi-}
+# absolute path: make runs inside the output directory (O=), relative paths would break
+export CROSS_COMPILE=${CROSS_COMPILE:-$(realpath -m ../arm-linux-androideabi-4.9)/bin/arm-linux-androideabi-}
 OUT=${OUT:-out}
 mkdir -p $OUT
 
