@@ -1,0 +1,44 @@
+name: Build Kernel (Galaxy S3 Neo / s3ve3gxx)
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build ${{ matrix.defconfig }}
+    runs-on: ubuntu-22.04
+    strategy:
+      matrix:
+        defconfig: [ s3neo_defconfig, s3neo_noroot_defconfig ]
+
+    steps:
+      - name: Checkout Source
+        uses: actions/checkout@v4
+
+      - name: Install Build Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential bc bison flex libssl-dev git zip
+
+      - name: Download Toolchain (AOSP arm-linux-androideabi-4.9)
+        run: |
+          git clone --depth 1 -b android-9.0.0_r61 \
+            https://android.googlesource.com/platform/prebuilts/gcc/linux-x86/arm/arm-linux-androideabi-4.9 \
+            ../arm-linux-androideabi-4.9
+
+      - name: Compile Kernel
+        run: ./build_kernel.sh ${{ matrix.defconfig }}
+
+      - name: Upload zImage
+        uses: actions/upload-artifact@v4
+        with:
+          name: zImage-${{ matrix.defconfig }}
+          path: out/arch/arm/boot/zImage
