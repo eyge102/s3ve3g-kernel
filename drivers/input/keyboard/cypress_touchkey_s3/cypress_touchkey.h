@@ -11,6 +11,8 @@
 
 #ifndef __LINUX_CYPRESS_TOUCHKEY_H
 #define __LINUX_CYPRESS_TOUCHKEY_H
+#include <linux/notifier.h>
+#include <linux/workqueue.h>
 extern struct class *sec_class;
 extern int ISSP_main(void);
 
@@ -79,6 +81,9 @@ struct cypress_touchkey_platform_data {
 
 struct cypress_touchkey_info {
 	struct i2c_client			*client;
+	struct notifier_block			fb_notif;
+	struct delayed_work			led_off_work;
+	bool					display_on;
 	struct cypress_touchkey_platform_data	*pdata;
 	struct input_dev			*input_dev;
 	struct early_suspend			early_suspend;

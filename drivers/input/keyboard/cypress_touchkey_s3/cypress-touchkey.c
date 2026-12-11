@@ -78,6 +78,7 @@ extern int is_lcd_attached(void);
 static int vol_mv_level = 33;
 
 #define USE_OPEN_CLOSE
+#include <linux/fb.h>
 
 #define TOUCHKEY_BACKLIGHT	"button-backlight"
 
@@ -147,6 +148,59 @@ static void cypress_touchkey_led_work(struct work_struct *work)
 	touchkey_led_status = buf;
 
 	mutex_unlock(&info->touchkey_mutex);
+}
+
+/*
+ * Userspace without hardware-key support (e.g. a ported framework) never drives
+ * the "button-backlight" LED. Light it from the driver: on each key event, and
+ * switch it off KEY_LED_TIMEOUT_MS after the last one or when the display blanks.
+ */
+#define KEY_LED_TIMEOUT_MS	1500
+
+static void cypress_touchkey_set_led(struct cypress_touchkey_info *info,
+				     bool on)
+{
+	info->brightness = on ? LED_FULL : LED_OFF;
+	info->leds.brightness = info->brightness;
+	queue_work(info->led_wq, &info->led_work);
+}
+
+static void cypress_touchkey_led_off_work(struct work_struct *work)
+{
+	struct cypress_touchkey_info *info = container_of(to_delayed_work(work),
+			struct cypress_touchkey_info, led_off_work);
+
+	cypress_touchkey_set_led(info, false);
+}
+
+static void cypress_touchkey_flash_led(struct cypress_touchkey_info *info)
+{
+	/* S3NEO: the key IC still reports touches with the display off */
+	if (!info->led_wq || !info->display_on)
+		return;
+	cancel_delayed_work(&info->led_off_work);
+	cypress_touchkey_set_led(info, true);
+	queue_delayed_work(info->led_wq, &info->led_off_work,
+			   msecs_to_jiffies(KEY_LED_TIMEOUT_MS));
+}
+
+static int cypress_touchkey_fb_notify(struct notifier_block *nb,
+				      unsigned long event, void *data)
+{
+	struct cypress_touchkey_info *info =
+		container_of(nb, struct cypress_touchkey_info, fb_notif);
+	struct fb_event *ev = data;
+
+	if (event != FB_EVENT_BLANK || !ev || !ev->data ||
+	    !ev->info || ev->info->node != 0)
+		return NOTIFY_DONE;
+
+	info->display_on = *(int *)ev->data == FB_BLANK_UNBLANK;
+	if (!info->display_on) {
+		cancel_delayed_work(&info->led_off_work);
+		cypress_touchkey_set_led(info, false);
+	}
+	return NOTIFY_OK;
 }
 
 static void cypress_touchkey_brightness_set(struct led_classdev *led_cdev,
@@ -356,6 +410,7 @@ static irqreturn_t cypress_touchkey_interrupt(int irq, void *dev_id)
 //	} else {
 		input_report_key(info->input_dev, info->keycode[code], press);
 		input_sync(info->input_dev);
+		cypress_touchkey_flash_led(info);
 //	}
 
 out:
@@ -1246,17 +1301,25 @@ printk("[TKEY] %s _ %d\n",__func__,__LINE__);
 		register_early_suspend(&info->early_suspend);
 #endif /* CONFIG_HAS_EARLYSUSPEND */
 
+	INIT_DELAYED_WORK(&info->led_off_work, cypress_touchkey_led_off_work);
 	info->led_wq = create_singlethread_workqueue("cypress_touchkey");
 	INIT_WORK(&info->led_work, cypress_touchkey_led_work);
 
 	info->leds.name = TOUCHKEY_BACKLIGHT;
-	info->leds.brightness = LED_FULL;
+	info->leds.brightness = LED_OFF;
 	info->leds.max_brightness = LED_FULL;
 	info->leds.brightness_set = cypress_touchkey_brightness_set;
 
 	ret = led_classdev_register(&client->dev, &info->leds);
 	if (ret)
 		goto err_req_irq;
+
+	info->display_on = true;
+	info->fb_notif.notifier_call = cypress_touchkey_fb_notify;
+	if (fb_register_client(&info->fb_notif))
+		dev_warn(&client->dev, "no framebuffer notifier for key backlight\n");
+	/* the chip may power up with the LED lit */
+	cypress_touchkey_set_led(info, false);
 
 #if defined(CONFIG_LCD_CONNECTION_CHECK)	//for SMD test
 	if (is_lcd_attached() == 0) {
@@ -1486,6 +1549,8 @@ static int __devexit cypress_touchkey_remove(struct i2c_client *client)
 	if (info->irq >= 0)
 		free_irq(info->irq, info);
 	mutex_destroy(&info->touchkey_mutex);
+	fb_unregister_client(&info->fb_notif);
+	cancel_delayed_work_sync(&info->led_off_work);
 	led_classdev_unregister(&info->leds);
 	input_unregister_device(info->input_dev);
 	input_free_device(info->input_dev);
