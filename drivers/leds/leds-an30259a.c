@@ -779,14 +779,22 @@ static int an30259a_parse_dt(struct device *dev) {
 	ret = of_property_read_u32(np,
 			"an30259a,default_current", &led_default_cur);
 	if (ret < 0) {
-		led_default_cur = 0x28;
+		/*
+		 * S3NEO: s3ve3g DT has no default_current; 0x28 (~16% of full scale)
+		 * looked dim for the charging/notification LED. Use twice that.
+		 */
+		led_default_cur = 0x50;
 		pr_warning("%s warning default dt parse[%d]\n", __func__, ret);
 	}
 
 	ret = of_property_read_u32(np,
 			"an30259a,lowpower_current", &led_lowpower_cur);
 	if (ret < 0) {
-		led_lowpower_cur = 0x05;
+		/*
+		 * S3NEO: Samsung LightsService turns on led_lowpower for the charging
+		 * LED, and 0x05 is barely visible. Same as the default current.
+		 */
+		led_lowpower_cur = led_default_cur;
 		pr_warning("%s warning lowpower dt parse[%d]\n", __func__, ret);
 	}
 
