@@ -57,8 +57,11 @@ struct msm_sensor_fn_t {
 	int (*sensor_get_exif_data)(struct msm_sensor_ctrl_t *, void __user *);
 };
 
+struct regulator;
+
 struct msm_sensor_ctrl_t {
 	struct platform_device *pdev;
+	struct regulator *vio_hold;
 	struct mutex *msm_sensor_mutex;
 	enum msm_camera_device_type_t sensor_device_type;
 	struct msm_camera_sensor_board_info *sensordata;

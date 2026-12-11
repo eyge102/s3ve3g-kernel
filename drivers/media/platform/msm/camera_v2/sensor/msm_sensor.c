@@ -255,6 +255,33 @@ static struct msm_cam_clk_info cam_8974_clk_info[] = {
 	[SENSOR_CAM_CLK] = {"cam_clk", 0},
 };
 
+/*
+ * The CCI bus and sensor I/O run from "cam_vio". A power sequence supplied by
+ * userspace may leave it out (s3ve3g rear imx175), so the sensor only answers
+ * while the rail happens to be up from another camera. Hold it while the sensor
+ * is powered; the regulator is reference counted.
+ */
+static void msm_sensor_hold_vio(struct msm_sensor_ctrl_t *s_ctrl,
+	struct msm_camera_power_ctrl_t *power_info, int on)
+{
+	int i;
+
+	if (!power_info || !power_info->cam_vreg || !!on == !!s_ctrl->vio_hold)
+		return;
+
+	for (i = 0; i < power_info->num_vreg; i++) {
+		const char *name = power_info->cam_vreg[i].reg_name;
+
+		if (!name || strcmp(name, "cam_vio"))
+			continue;
+		msm_camera_config_single_vreg(power_info->dev,
+			&power_info->cam_vreg[i], &s_ctrl->vio_hold, on);
+		if (on)
+			usleep_range(1000, 2000);
+		return;
+	}
+}
+
 int msm_sensor_power_down(struct msm_sensor_ctrl_t *s_ctrl,
 	struct msm_camera_power_ctrl_t *power_info,
 	enum msm_camera_device_type_t sensor_device_type,
@@ -277,6 +304,7 @@ int msm_sensor_power_down(struct msm_sensor_ctrl_t *s_ctrl,
 	pr_warn("[%s:%d]", __func__, __LINE__);
 	rc = msm_camera_power_down(power_info, sensor_device_type,
 		sensor_i2c_client);
+	msm_sensor_hold_vio(s_ctrl, power_info, 0);
 	s_ctrl->sensor_state = MSM_SENSOR_POWER_DOWN;
 	return rc;
 }
@@ -308,9 +336,11 @@ int msm_sensor_power_up(struct msm_sensor_ctrl_t *s_ctrl,
 
 	pr_warn("[%s:%d] %s", __func__, __LINE__,
 		sensor_name);
+	msm_sensor_hold_vio(s_ctrl, power_info, 1);
 	rc = msm_camera_power_up(power_info, s_ctrl->sensor_device_type,
 		sensor_i2c_client);
 	if (rc < 0) {
+            msm_sensor_hold_vio(s_ctrl, power_info, 0);
             pr_err("%s : power up failed", __func__);
             return rc;
         }
@@ -334,6 +364,7 @@ int msm_sensor_match_id(struct msm_camera_i2c_client *sensor_i2c_client,
 	int rc = 0;
 	uint16_t chipid = 0;
 	enum msm_camera_i2c_data_type data_type = MSM_CAMERA_I2C_WORD_DATA;
+	uint16_t orig_sid, orig_id;
 
 	if (!sensor_i2c_client || !slave_info || !sensor_name) {
 		pr_err("%s:%d failed: %pK %pK %pK\n",
@@ -342,6 +373,8 @@ int msm_sensor_match_id(struct msm_camera_i2c_client *sensor_i2c_client,
 		return -EINVAL;
 	}
 	printk("%s sensor_name=%s\n", __func__, sensor_name);
+	orig_sid = sensor_i2c_client->cci_client->sid;
+	orig_id = slave_info->sensor_id;
 
 	if (sensor_i2c_client->data_type == MSM_CAMERA_I2C_BYTE_DATA)
 		data_type = MSM_CAMERA_I2C_BYTE_DATA;
@@ -419,6 +452,12 @@ int msm_sensor_match_id(struct msm_camera_i2c_client *sensor_i2c_client,
 
 	if (chipid != slave_info->sensor_id) {
 		pr_info("msm_sensor_match_id chip id doesnot match\n");
+		/*
+		 * None of the probed variants answered: restore the sensor the
+		 * userspace driver registered, or every later open fails too.
+		 */
+		sensor_i2c_client->cci_client->sid = orig_sid;
+		slave_info->sensor_id = orig_id;
 	}
 	return 0;
 }
