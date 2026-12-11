@@ -156,3 +156,6 @@ obj-$(CONFIG_IR_REMOCON_MC96FR116)	+= irda/
 obj-$(CONFIG_IRDA_COMMON_LDO)	+= irda/
 
 obj-$(CONFIG_MACH_BAFFIN2_SGLTE) += qsc/
+
+# BakaSU (dis_kaynak/BakaSU, sabit commit)
+obj-$(CONFIG_KSU) += kernelsu/

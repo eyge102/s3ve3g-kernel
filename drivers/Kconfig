@@ -170,6 +170,8 @@ source "drivers/extcon/Kconfig"
 
 source "drivers/irda/Kconfig"
 
+source "drivers/kernelsu/Kconfig"
+
 source "drivers/qsc/Kconfig"
 
 endmenu

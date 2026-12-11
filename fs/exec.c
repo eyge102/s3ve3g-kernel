@@ -1501,6 +1501,13 @@ EXPORT_SYMBOL(search_binary_handler);
 /*
  * sys_execve() executes a new program.
  */
+#ifdef CONFIG_KSU_MANUAL_HOOK
+extern int ksu_handle_execve(int *fd, const char *filename, void *argv,
+				    void *envp, int *flags);
+extern int ksu_handle_post_execve(int *fd, const char *filename, void *argv,
+					 void *envp, int *flags, int *retval);
+#endif
+
 static int do_execve_common(const char *filename,
 				struct user_arg_ptr argv,
 				struct user_arg_ptr envp,
@@ -1513,6 +1520,10 @@ static int do_execve_common(const char *filename,
 	int retval;
 	const struct cred *cred = current_cred();
 	bool is_su;
+
+#ifdef CONFIG_KSU_MANUAL_HOOK
+	ksu_handle_execve((int *)AT_FDCWD, filename, &argv, &envp, 0);
+#endif
 
 	/*
 	 * We move the actual failure in case of RLIMIT_NPROC excess from
@@ -1601,6 +1612,10 @@ static int do_execve_common(const char *filename,
 		su_exec();
 	}
 
+#ifdef CONFIG_KSU_MANUAL_HOOK
+	ksu_handle_post_execve((int *)AT_FDCWD, filename, &argv, &envp, 0,
+				      &retval);
+#endif
 	/* execve succeeded */
 	current->fs->in_exec = 0;
 	current->in_execve = 0;
