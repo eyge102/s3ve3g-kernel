@@ -33,6 +33,29 @@
 static struct msm_led_flash_ctrl_t fctrl;
 unsigned int flash_widget_status = 0;
 
+/*
+ * S3NEO: Samsung frameworks write torch brightness levels 1001..1010 to
+ * rear_flash (SSRM "CLOCK_SET_TORCH_LIGHT", setting Flashlight_brightness_level,
+ * default 1004) right after the camera HAL turned the torch on. Level 1004 keeps
+ * the DT torch current, each step is a quarter of it; the LED class clamps the
+ * result to the LED's max-current.
+ */
+static uint32_t s3neo_torch_current;	/* 0: DT torch_op_current */
+static bool s3neo_torch_lit;		/* torch_trigger currently driven */
+
+static uint32_t s3neo_torch_cur(void)
+{
+	return s3neo_torch_current ? s3neo_torch_current : fctrl.torch_op_current;
+}
+
+static void s3neo_torch_set(uint32_t cur)
+{
+	if (!fctrl.torch_trigger)
+		return;
+	led_trigger_event(fctrl.torch_trigger, cur);
+	s3neo_torch_lit = cur != 0;
+}
+
 #if defined(CONFIG_LEDS_MAX77804K)
 extern int led_flash_en;
 extern int led_torch_en;
@@ -50,6 +73,23 @@ static ssize_t qpnp_led_flash(struct device *dev,
 	uint32_t i;
 	sscanf(buf, "%i", &tmp);
 	CDBG("sysfs node: %d\n", tmp);
+	pr_info("S3NEO: rear_flash write %d (sysfs owns led: %d, lit: %d)\n", tmp,
+		fctrl.rear_flash_status != MSM_CAMERA_LED_OFF, s3neo_torch_lit);
+	if (tmp >= 1001 && tmp <= 1010) {
+		s3neo_torch_current = fctrl.torch_op_current * (tmp - 1000) / 4;
+		/* leds-qpnp re-strobes the torch so the new current applies */
+		if (s3neo_torch_lit)
+			s3neo_torch_set(s3neo_torch_cur());
+		return size;
+	}
+	/*
+	 * This node may only switch off a LED it lit itself: "1" lights the
+	 * torch, "0" turns off only what "1" lit, anything else is ignored.
+	 */
+	if (tmp != MSM_CAMERA_LED_LOW &&
+	    !(tmp == MSM_CAMERA_LED_OFF &&
+	      fctrl.rear_flash_status != MSM_CAMERA_LED_OFF))
+		return size;
 	switch (tmp) {
 	case MSM_CAMERA_LED_OFF:
 		fctrl.rear_flash_status=MSM_CAMERA_LED_OFF;
@@ -57,15 +97,13 @@ static ssize_t qpnp_led_flash(struct device *dev,
 		for (i = 0; i < fctrl.num_sources; i++)
 			if (fctrl.flash_trigger[i])
 				led_trigger_event(fctrl.flash_trigger[i], 0);
-		if (fctrl.torch_trigger)
-			led_trigger_event(fctrl.torch_trigger, 0);
+		s3neo_torch_set(0);
 		break;
 
 	case MSM_CAMERA_LED_LOW:
 		fctrl.rear_flash_status=MSM_CAMERA_LED_LOW;
 		flash_widget_status=1;
-		if (fctrl.torch_trigger)
-			led_trigger_event(fctrl.torch_trigger, fctrl.torch_op_current);
+		s3neo_torch_set(s3neo_torch_cur());
 		break;
 
 	case MSM_CAMERA_LED_HIGH:
@@ -74,8 +112,7 @@ static ssize_t qpnp_led_flash(struct device *dev,
 		for (i = 0; i < fctrl.num_sources; i++)
 			if (fctrl.flash_trigger[i])
 				led_trigger_event(fctrl.flash_trigger[i], 0);
-		if (fctrl.torch_trigger)
-			led_trigger_event(fctrl.torch_trigger, 0);
+		s3neo_torch_set(0);
 		break;
 #if defined(CONFIG_MACH_VICTORLTE_CTC)
 	case MSM_CAMERA_LED_FACTORY:
@@ -98,8 +135,7 @@ static ssize_t qpnp_led_flash(struct device *dev,
 		for (i = 0; i < fctrl.num_sources; i++)
 			if (fctrl.flash_trigger[i])
 				led_trigger_event(fctrl.flash_trigger[i], 0);
-		if (fctrl.torch_trigger)
-			led_trigger_event(fctrl.torch_trigger, 0);
+		s3neo_torch_set(0);
 		break;
 	}
     return strnlen(buf, size);
@@ -246,19 +282,15 @@ static int32_t msm_led_trigger_config(struct msm_led_flash_ctrl_t *fctrl,
 		for (i = 0; i < fctrl->num_sources; i++)
 			if (fctrl->flash_trigger[i])
 				led_trigger_event(fctrl->flash_trigger[i], 0);
-		if (fctrl->torch_trigger)
-			led_trigger_event(fctrl->torch_trigger, 0);
+		s3neo_torch_set(0);
 		break;
 
 	case MSM_CAMERA_LED_LOW:
-		if (fctrl->torch_trigger)
-			led_trigger_event(fctrl->torch_trigger,
-				fctrl->torch_op_current);
+		s3neo_torch_set(s3neo_torch_cur());
 		break;
 
 	case MSM_CAMERA_LED_HIGH:
-		if (fctrl->torch_trigger)
-			led_trigger_event(fctrl->torch_trigger, 0);
+		s3neo_torch_set(0);
 		for (i = 0; i < fctrl->num_sources; i++)
 			if (fctrl->flash_trigger[i])
 				led_trigger_event(fctrl->flash_trigger[i],
@@ -270,8 +302,7 @@ static int32_t msm_led_trigger_config(struct msm_led_flash_ctrl_t *fctrl,
 		for (i = 0; i < fctrl->num_sources; i++)
 			if (fctrl->flash_trigger[i])
 				led_trigger_event(fctrl->flash_trigger[i], 0);
-		if (fctrl->torch_trigger)
-			led_trigger_event(fctrl->torch_trigger, 0);
+		s3neo_torch_set(0);
 		break;
 
 	default:
