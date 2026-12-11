@@ -393,6 +393,9 @@ struct qpnp_chg_chip {
 	struct delayed_work		arb_stop_work;
 	#ifdef CONFIG_BATTERY_SAMSUNG
 	struct delayed_work		usbin_valid_work;
+	/* S3NEO: sec_battery'nin son istedigi durum (sec_qpnp_chg_control) */
+	int				sec_chg_en;
+	int				sec_input_off;
 	#endif
 	#ifndef CONFIG_BATTERY_SAMSUNG
 	struct delayed_work		eoc_work;
@@ -1390,9 +1393,23 @@ qpnp_arb_stop_work(struct work_struct *work)
 	struct qpnp_chg_chip *chip = container_of(dwork,
 				struct qpnp_chg_chip, arb_stop_work);
 
+#ifdef CONFIG_BATTERY_SAMSUNG
+	/*
+	 * S3NEO: Samsung DT sets qcom,charging-disabled (sec_battery owns charging through
+	 * sec_qpnp_chg_control()), so restoring from chip->charging_disabled left charging off
+	 * (CHG_EN=0, ON_BAT_FORCE=1) for the rest of the plug session after any chg-gone (ARB)
+	 * event, e.g. a VBUS dip on a PC USB port. Restore what sec_battery last requested.
+	 */
+	pr_info("S3NEO: ARB WA end, restore chg_en=%d input_off=%d chg_done=%d\n",
+		chip->sec_chg_en, chip->sec_input_off, chip->chg_done);
+	if (!chip->chg_done)
+		qpnp_chg_charge_en(chip, chip->sec_chg_en);
+	qpnp_chg_force_run_on_batt(chip, chip->sec_input_off);
+#else
 	if (!chip->chg_done)
 		qpnp_chg_charge_en(chip, !chip->charging_disabled);
 	qpnp_chg_force_run_on_batt(chip, chip->charging_disabled);
+#endif
 }
 
 static void
@@ -1473,6 +1490,9 @@ qpnp_chg_usb_chg_gone_irq_handler(int irq, void *_chip)
 			gpio_direction_output(chip->ext_ovp_isns_gpio, 0);
 		}
 
+#ifdef CONFIG_BATTERY_SAMSUNG
+		pr_info("S3NEO: chg-gone, ARB WA start (usb_sts 0x%02x)\n", usb_sts);
+#endif
 		qpnp_chg_charge_en(chip, 0);
 
 		qpnp_chg_force_run_on_batt(chip, 1);
@@ -5487,6 +5507,11 @@ qpnp_charger_read_dt_props(struct qpnp_chg_chip *chip)
 	/* Disable charging when faking battery values */
 	if (chip->use_default_batt_values)
 		chip->charging_disabled = true;
+#ifdef CONFIG_BATTERY_SAMSUNG
+	/* S3NEO: sec_battery ilk komutu verene kadar eski davranis */
+	chip->sec_chg_en = !chip->charging_disabled;
+	chip->sec_input_off = chip->charging_disabled;
+#endif
 
 	chip->power_stage_workaround_enable =
 			of_property_read_bool(chip->spmi->dev.of_node,
@@ -5535,6 +5560,8 @@ sec_qpnp_chg_control(struct qpnp_chg_chip *chip,
 						int chg_en, int input_en)
 {
 	pr_info("chg_en : %d, input_en : %d\n", chg_en, input_en);
+	chip->sec_chg_en = chg_en;
+	chip->sec_input_off = input_en;
 	qpnp_chg_usb_suspend_enable(chip, input_en);
 	qpnp_chg_charge_en(chip, chg_en);
 	qpnp_chg_force_run_on_batt(chip, input_en);
