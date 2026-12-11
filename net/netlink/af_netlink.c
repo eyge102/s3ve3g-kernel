@@ -2209,3 +2209,24 @@ panic:
 }
 
 core_initcall(netlink_proto_init);
+
+/*
+ * Samsung userspace (libepm, loaded by vold) opens netlink protocol 28, which
+ * only exists in Samsung kernels, and respawns its thread in a tight loop when
+ * socket() fails. Provide a silent sink so the thread just blocks.
+ */
+#define NETLINK_SEC_EPM_SINK 28
+
+static void sec_epm_sink_rcv(struct sk_buff *skb)
+{
+}
+
+static int __init sec_epm_sink_init(void)
+{
+	if (!netlink_kernel_create(&init_net, NETLINK_SEC_EPM_SINK, 0,
+				   sec_epm_sink_rcv, NULL, THIS_MODULE))
+		pr_warn("sec_epm_sink: cannot register netlink protocol %d\n",
+			NETLINK_SEC_EPM_SINK);
+	return 0;
+}
+late_initcall(sec_epm_sink_init);
