@@ -43,6 +43,8 @@
 //#include "msm_fb.h"
 //#include "mdp.h"
 #include "mdp3.h"
+#include "mdss_mdp.h"
+#include <linux/math64.h>
 
 //#define MDP4_VIDEO_ENHANCE_TUNING
 //#define VIDEO_ENHANCE_DEBUG
@@ -912,6 +914,112 @@ static DEVICE_ATTR(accessibility, 0664,
 			accessibility_show,
 			accessibility_store);
 
+/*
+ * S3NEO: Samsung's display service (SemMdnieManagerService) writes the screen
+ * mode index to mdnie/mode and "<on> <level 0..11>" to mdnie/night_mode. This
+ * panel has no mDNIe, so both are done with the MDP polynomial colour
+ * correction (PCC) on DISP_0, the same block fb0/rgb uses:
+ *   - modes only reduce saturation (the S6E8AA0A native gamut is already vivid):
+ *     out = (1 - s) * luma + s * in, luma = 0.299 R + 0.587 G + 0.114 B
+ *   - the blue light filter scales the green and blue outputs.
+ * All coefficients stay within 0..1 (no negative or >1 terms).
+ */
+static int s3neo_mode = -1;		/* -1: not set yet (native) */
+static int s3neo_night_on, s3neo_night_idx;
+static DEFINE_MUTEX(s3neo_pcc_lock);
+
+/* saturation in permille per Samsung mode index:
+ * 0 dynamic, 1 standard ("Basic"), 2 natural ("AMOLED photo"),
+ * 3 movie ("AMOLED cinema"), 4 auto ("Adaptive display"), 5 reading */
+static const int s3neo_sat[] = { 1000, 760, 850, 920, 1000, 800 };
+
+static u32 s3neo_q15(int coef_e6, int gain_e3)
+{
+	/* coef (1e-6) * gain (1e-3) -> Q15, 32768 = 1.0 */
+	return (u32) div_s64((s64) coef_e6 * gain_e3 * 32768, 1000000000LL);
+}
+
+static int s3neo_pcc_apply(void)
+{
+	static const int w[3] = { 299, 587, 114 };
+	struct mdp_pcc_cfg_data cfg;
+	struct mdp_pcc_coeff *out[3];
+	int gain[3] = { 1000, 1000, 1000 };
+	int sat = 1000, o, i;
+	u32 copyback = 0, m[3][3];
+
+	if (s3neo_mode >= 0 && s3neo_mode < (int) ARRAY_SIZE(s3neo_sat))
+		sat = s3neo_sat[s3neo_mode];
+	if (s3neo_night_on) {
+		gain[1] = 1000 - 400 * (s3neo_night_idx + 1) / 12;
+		gain[2] = 1000 - 720 * (s3neo_night_idx + 1) / 12;
+	}
+	for (o = 0; o < 3; o++)
+		for (i = 0; i < 3; i++)
+			m[o][i] = s3neo_q15((1000 - sat) * w[i] +
+				(o == i ? sat * 1000 : 0), gain[o]);
+
+	memset(&cfg, 0, sizeof(cfg));
+	cfg.block = MDP_LOGICAL_BLOCK_DISP_0;
+	cfg.ops = MDP_PP_OPS_WRITE | ((sat == 1000 && !s3neo_night_on) ?
+		MDP_PP_OPS_DISABLE : MDP_PP_OPS_ENABLE);
+	out[0] = &cfg.r;
+	out[1] = &cfg.g;
+	out[2] = &cfg.b;
+	for (o = 0; o < 3; o++) {
+		out[o]->r = m[o][0];
+		out[o]->g = m[o][1];
+		out[o]->b = m[o][2];
+	}
+	pr_info("S3NEO: pcc mode %d sat %d night %d/%d gains %d %d %d\n",
+		s3neo_mode, sat, s3neo_night_on, s3neo_night_idx,
+		gain[0], gain[1], gain[2]);
+	return mdss_mdp_pcc_config(&cfg, &copyback);
+}
+
+static ssize_t s3neo_mode_show(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	return snprintf(buf, PAGE_SIZE, "%d\n", s3neo_mode < 0 ? 4 : s3neo_mode);
+}
+
+static ssize_t s3neo_mode_store(struct device *dev,
+		struct device_attribute *attr, const char *buf, size_t size)
+{
+	int v, ret;
+
+	if (kstrtoint(buf, 0, &v) || v < 0 || v >= (int) ARRAY_SIZE(s3neo_sat))
+		return -EINVAL;
+	mutex_lock(&s3neo_pcc_lock);
+	s3neo_mode = v;
+	ret = s3neo_pcc_apply();
+	mutex_unlock(&s3neo_pcc_lock);
+	return ret ? ret : size;
+}
+static DEVICE_ATTR(mode, 0664, s3neo_mode_show, s3neo_mode_store);
+
+static ssize_t s3neo_night_show(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	return snprintf(buf, PAGE_SIZE, "%d %d\n", s3neo_night_on, s3neo_night_idx);
+}
+
+static ssize_t s3neo_night_store(struct device *dev,
+		struct device_attribute *attr, const char *buf, size_t size)
+{
+	int on = 0, idx = 0, ret;
+
+	if (sscanf(buf, "%d %d", &on, &idx) < 1 || idx < 0 || idx > 11)
+		return -EINVAL;
+	mutex_lock(&s3neo_pcc_lock);
+	s3neo_night_on = !!on;
+	s3neo_night_idx = idx;
+	ret = s3neo_pcc_apply();
+	mutex_unlock(&s3neo_pcc_lock);
+	return ret ? ret : size;
+}
+static DEVICE_ATTR(night_mode, 0664, s3neo_night_show, s3neo_night_store);
+
 void init_mdnie_class(void)
 {
 	mdnie_class = class_create(THIS_MODULE, "mdnie");
@@ -966,6 +1074,10 @@ void init_mdnie_class(void)
 		(tune_mdnie_dev, &dev_attr_accessibility) < 0)
 		pr_err("Failed to create device file(%s)!\n",
 			dev_attr_accessibility.attr.name);
+	if (device_create_file(tune_mdnie_dev, &dev_attr_mode) < 0)
+		pr_err("Failed to create device file(mode)!\n");
+	if (device_create_file(tune_mdnie_dev, &dev_attr_night_mode) < 0)
+		pr_err("Failed to create device file(night_mode)!\n");
 #if 0
 	if (device_create_file
 		(tune_mdnie_dev, &dev_attr_playspeed) < 0)
