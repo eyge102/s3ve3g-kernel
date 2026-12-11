@@ -497,6 +497,18 @@ static int gpio_key_init_dvfs(struct gpio_button_data *bdata)
 #endif
 #endif
 
+/*
+ * S3NEO: offline charging (LPM) only listens for the power key. On a phone with
+ * a broken power button the device could not be switched on from the charging
+ * screen; in LPM the home key is reported as KEY_POWER as well.
+ */
+extern int poweroff_charging;	/* drivers/battery/sec_battery.c */
+
+static unsigned int s3neo_lpm_code(unsigned int code)
+{
+	return (poweroff_charging && code == KEY_HOMEPAGE) ? KEY_POWER : code;
+}
+
 static void gpio_keys_gpio_report_event(struct gpio_button_data *bdata)
 {
 	const struct gpio_keys_button *button = bdata->button;
@@ -514,7 +526,7 @@ static void gpio_keys_gpio_report_event(struct gpio_button_data *bdata)
 		if (state)
 			input_event(input, type, button->code, button->value);
 	} else {
-		input_event(input, type, button->code, !!state);
+		input_event(input, type, s3neo_lpm_code(button->code), !!state);
 	}
 	input_sync(input);
 }
@@ -1519,6 +1531,8 @@ static int __devinit gpio_keys_probe(struct platform_device *pdev)
 		goto fail2;
 	}
 
+	if (poweroff_charging)
+		input_set_capability(input, EV_KEY, KEY_POWER);
 	error = input_register_device(input);
 	if (error) {
 		dev_err(dev, "Unable to register input device, error: %d\n",

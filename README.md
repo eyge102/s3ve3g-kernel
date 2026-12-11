@@ -13,6 +13,7 @@ Based on LineageOS
 | Boot | Seed the non-blocking random pool from the MSM hardware RNG; `getrandom(GRND_RANDOM)` does not block after init |
 | Samsung userspace | Silent netlink sink for protocol 28 (Samsung EPM), stops a respawn loop in `vold` |
 | Touch keys | Backlight only on key press (1.5 s), never with the display off, in offline charging or before Android has booted |
+| Keys | In offline charging the home key also acts as the power key (phones with a broken power button) |
 | Camera | Keep `cam_vio` during the sensor power sequence and restore the sensor id; rear flash LED and torch levels |
 | Display | Splash handoff before IOMMU attach; screen modes and night mode through PCC; video mode bandwidth limit for 3 MDP pipes |
 | Sensors | Default accelerometer calibration (MPU6500) |
