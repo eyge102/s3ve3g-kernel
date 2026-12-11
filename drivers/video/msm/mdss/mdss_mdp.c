@@ -136,6 +136,8 @@ static DEFINE_SPINLOCK(mdss_lock);
 struct mdss_hw *mdss_irq_handlers[MDSS_MAX_HW_BLK];
 
 static void mdss_mdp_footswitch_ctrl(struct mdss_data_type *mdata, int on);
+#define S3NEO_MDP_BW_LOW_KBPS	2000000
+
 static int mdss_mdp_parse_dt(struct platform_device *pdev);
 static int mdss_mdp_parse_dt_pipe(struct platform_device *pdev);
 static int mdss_mdp_parse_dt_mixer(struct platform_device *pdev);
@@ -2507,6 +2509,19 @@ static int mdss_mdp_parse_dt_misc(struct platform_device *pdev)
 			"qcom,max-bandwidth-low-kbps", &mdata->max_bw_low);
 	if (rc)
 		pr_debug("max bandwidth (low) property not specified\n");
+
+	/*
+	 * S3NEO: this panel has a 3 line back porch + pulse, so the video mode
+	 * prefill estimate (25600 bytes per full width pipe) exceeds the SoC
+	 * default of 1100000 KB/s with only two pipes and every MDP composition
+	 * falls back to the GPU. Three such pipes need 1990656; no underruns
+	 * were seen with this limit.
+	 */
+	if (mdata->max_bw_low < S3NEO_MDP_BW_LOW_KBPS) {
+		mdata->max_bw_low = S3NEO_MDP_BW_LOW_KBPS;
+		pr_info("S3NEO: MDP low bandwidth limit raised to %u KB/s\n",
+			mdata->max_bw_low);
+	}
 
 	rc = of_property_read_u32(pdev->dev.of_node,
 			"qcom,max-bandwidth-high-kbps", &mdata->max_bw_high);
