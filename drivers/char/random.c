@@ -670,6 +670,16 @@ void add_device_randomness(const void *buf, unsigned int size)
 }
 EXPORT_SYMBOL(add_device_randomness);
 
+/*
+ * Seed the nonblocking pool from a hardware RNG at boot and credit it, so
+ * that getrandom() does not block early userspace.
+ */
+void add_hwrng_boot_randomness(const void *buf, unsigned int size)
+{
+	mix_pool_bytes(&nonblocking_pool, buf, size, NULL);
+	credit_entropy_bits(&nonblocking_pool, size * 8);
+}
+
 static struct timer_rand_state input_timer_state;
 
 /*

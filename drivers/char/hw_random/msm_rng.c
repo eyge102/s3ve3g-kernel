@@ -12,6 +12,7 @@
  *
  */
 #include <linux/kernel.h>
+#include <linux/random.h>
 #include <linux/module.h>
 #include <linux/init.h>
 #include <linux/device.h>
@@ -496,6 +497,16 @@ static int __devinit msm_rng_probe(struct platform_device *pdev)
 	sema_init(&msm_rng_dev->drbg_sem, 1);
 
 	_first_msm_drbg_init(msm_rng_dev);
+
+	{
+		unsigned long seed[Q_HW_DRBG_BLOCK_BYTES / sizeof(unsigned long)];
+		int n = msm_rng_direct_read(msm_rng_dev, seed);
+
+		dev_info(&pdev->dev, "seeding random pool with %d hw bytes\n", n);
+		if (n > 0)
+			add_hwrng_boot_randomness(seed, n);
+		memset(seed, 0, sizeof(seed));
+	}
 
 	return error;
 
