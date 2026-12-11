@@ -1360,9 +1360,11 @@ SYSCALL_DEFINE3(getrandom, char __user *, buf, size_t, count,
 	if (count > INT_MAX)
 		count = INT_MAX;
 
-	if (flags & GRND_RANDOM)
-		return _random_read(flags & GRND_NONBLOCK, buf, count);
-
+	/*
+	 * Like Linux >= 5.6: once the CSPRNG is seeded, GRND_RANDOM does not
+	 * block on the entropy estimate. Android 9 userspace on this device
+	 * asks for GRND_RANDOM and would otherwise hang during boot.
+	 */
 	if (unlikely(nonblocking_pool.initialized == 0)) {
 		if (flags & GRND_NONBLOCK)
 			return -EAGAIN;
