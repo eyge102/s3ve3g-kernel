@@ -731,6 +731,15 @@ static int mdss_mdp_video_display(struct mdss_mdp_ctl *ctl, void *arg)
 	MDSS_XLOG(ctl->num, ctl->underrun_cnt);
 
 	if (!ctx->timegen_en) {
+		/*
+		 * S3NEO: CTL_FLUSH (border fill during splash handoff) latches
+		 * at the next vsync. UNBLANK sends panel DCS commands, which
+		 * attach the IOMMU, so let MDP stop fetching the splash first.
+		 */
+		if (pdata->panel_info.cont_splash_enabled) {
+			pr_info("S3NEO: wait for border fill before panel on\n");
+			msleep(40);
+		}
 		rc = mdss_mdp_ctl_intf_event(ctl, MDSS_EVENT_UNBLANK, NULL);
 		if (rc) {
 			pr_warn("intf #%d unblank error (%d)\n",

@@ -1303,7 +1303,16 @@ int mdss_mdp_overlay_kickoff(struct msm_fb_data_type *mfd,
 	}
 
 	mutex_lock(&mdp5_data->ov_lock);
-	if (mfd->panel_info->type == DTV_PANEL) {
+	/*
+	 * S3NEO: the continuous splash handoff only ran from overlay_play and
+	 * pan_display. When the first commit is empty, the first backlight DCS
+	 * command (sent right after this kickoff) attached the IOMMU while MDP
+	 * was still fetching the splash. Do the handoff at the first kickoff.
+	 */
+	if (mfd->panel_info->type == DTV_PANEL ||
+	    (mfd->panel_info->cont_splash_enabled && mfd->panel_power_on)) {
+		if (mfd->panel_info->cont_splash_enabled)
+			pr_info("S3NEO: splash handoff from kickoff\n");
 		ret = mdss_mdp_overlay_start(mfd);
 		if (ret) {
 			pr_err("unable to start overlay %d (%d)\n",
