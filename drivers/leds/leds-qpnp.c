@@ -1358,6 +1358,20 @@ static int qpnp_flash_set(struct qpnp_led_data *led)
 				}
 			}
 
+			/*
+			 * S3NEO: the PMIC latches the torch current when the
+			 * torch is strobed. Drop strobe and module enable for a
+			 * few register writes (well under 1 ms) so a new level
+			 * applies while the torch is already lit; both are set
+			 * again below.
+			 */
+			qpnp_led_masked_write(led,
+				FLASH_LED_STROBE_CTRL(led->base),
+				FLASH_STROBE_MASK, 0);
+			qpnp_led_masked_write(led,
+				FLASH_ENABLE_CONTROL(led->base),
+				FLASH_ENABLE_MASK, FLASH_DISABLE_ALL);
+
 			rc = qpnp_led_masked_write(led,
 				FLASH_LED_UNLOCK_SECURE(led->base),
 				FLASH_SECURE_MASK, FLASH_UNLOCK_SECURE);
