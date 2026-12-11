@@ -173,6 +173,14 @@ static void cypress_touchkey_led_off_work(struct work_struct *work)
 	cypress_touchkey_set_led(info, false);
 }
 
+/*
+ * S3NEO: keys only do something once Android has booted. init sets this from
+ * "on property:sys.boot_completed=1" (never set in LPM or recovery), so the
+ * backlight stays dark during the boot animation.
+ */
+static bool s3neo_key_led;
+module_param(s3neo_key_led, bool, 0644);
+
 static void cypress_touchkey_flash_led(struct cypress_touchkey_info *info)
 {
 	extern int poweroff_charging;	/* drivers/battery/sec_battery.c */
@@ -181,7 +189,8 @@ static void cypress_touchkey_flash_led(struct cypress_touchkey_info *info)
 	 * S3NEO: the key IC still reports touches with the display off, and the
 	 * keys do nothing in offline charging mode (LPM), so keep them dark.
 	 */
-	if (!info->led_wq || !info->display_on || poweroff_charging)
+	if (!info->led_wq || !info->display_on || poweroff_charging ||
+	    !s3neo_key_led)
 		return;
 	cancel_delayed_work(&info->led_off_work);
 	cypress_touchkey_set_led(info, true);
