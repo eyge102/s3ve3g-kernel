@@ -175,8 +175,13 @@ static void cypress_touchkey_led_off_work(struct work_struct *work)
 
 static void cypress_touchkey_flash_led(struct cypress_touchkey_info *info)
 {
-	/* S3NEO: the key IC still reports touches with the display off */
-	if (!info->led_wq || !info->display_on)
+	extern int poweroff_charging;	/* drivers/battery/sec_battery.c */
+
+	/*
+	 * S3NEO: the key IC still reports touches with the display off, and the
+	 * keys do nothing in offline charging mode (LPM), so keep them dark.
+	 */
+	if (!info->led_wq || !info->display_on || poweroff_charging)
 		return;
 	cancel_delayed_work(&info->led_off_work);
 	cypress_touchkey_set_led(info, true);
