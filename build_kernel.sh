@@ -1,11 +1,14 @@
 #!/bin/bash
-
+# Build the kernel for the Samsung Galaxy S3 Neo (s3ve3gxx).
+# Usage: ./build_kernel.sh [s3neo_defconfig|s3neo_noroot_defconfig]
+# Toolchain: AOSP arm-linux-androideabi-4.9 (prebuilts/gcc/linux-x86/arm/arm-linux-androideabi-4.9, android-9.0.0_r61)
+set -e
+DEFCONFIG=${1:-s3neo_defconfig}
 export ARCH=arm
-export CROSS_COMPILE=$(pwd)/arm-linux-androideabi-4.9/bin/arm-linux-androideabi-
+export CROSS_COMPILE=${CROSS_COMPILE:-../arm-linux-androideabi-4.9/bin/arm-linux-androideabi-}
+OUT=${OUT:-out}
+mkdir -p $OUT
 
-mkdir output
-
-make -C $(pwd) O=output msm8226-sec_defconfig VARIANT_DEFCONFIG=msm8228-sec_atlantic3geur_defconfig SELINUX_DEFCONFIG=selinux_defconfig
-make -j64 -C $(pwd) O=output
-
-cp output/arch/arm/boot/Image $(pwd)/arch/arm/boot/zImage
+make O=$OUT HOSTCC="gcc -std=gnu11" $DEFCONFIG
+make O=$OUT HOSTCC="gcc -std=gnu11" -j"$(nproc)" zImage
+echo "zImage: $OUT/arch/arm/boot/zImage"
