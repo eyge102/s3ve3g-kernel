@@ -1134,6 +1134,18 @@ static int accel_open_calibration(struct mpu6500_input_data *data)
 		O_RDONLY, S_IRUGO | S_IWUSR | S_IWGRP);
 	if (IS_ERR(cal_filp)) {
 		pr_err("[SENSOR] %s: - Can't open calibration file\n", __func__);
+		/*
+		 * S3NEO: this unit has no factory calibration file and its
+		 * z axis reads ~0.37 g high (flat: -140, 131, 22506 at
+		 * 16384 LSB/g; with this offset |g| = 1.00 in every
+		 * orientation). The test menu of the ported firmware cannot
+		 * calibrate, so use the measured offset unless /efs has one.
+		 */
+		data->acc_cal[0] = -140;
+		data->acc_cal[1] = 131;
+		data->acc_cal[2] = 6122;
+		pr_info("[SENSOR] %s: S3NEO default cal (%d,%d,%d)\n", __func__,
+			data->acc_cal[0], data->acc_cal[1], data->acc_cal[2]);
 		set_fs(old_fs);
 		err = PTR_ERR(cal_filp);
 		goto done;
