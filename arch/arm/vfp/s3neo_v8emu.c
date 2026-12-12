@@ -14,6 +14,7 @@
 #include <linux/kernel.h>
 #include <linux/init.h>
 #include <linux/sched.h>
+#include <linux/preempt.h>
 #include <asm/traps.h>
 #include <asm/ptrace.h>
 #include <asm/thread_info.h>
@@ -234,6 +235,11 @@ static int s3neo_v8emu(struct pt_regs *regs, unsigned int instr)
 	}
 
 	if (cond_pass(cond, psr)) {
+		/*
+		 * No context switch between sync and flush: vfp_notifier() would
+		 * save the (still enabled) hardware registers over the result.
+		 */
+		preempt_disable();
 		vfp_sync_hwstate(ti);
 		switch (kind) {
 		case 0: {
@@ -264,6 +270,7 @@ static int s3neo_v8emu(struct pt_regs *regs, unsigned int instr)
 		}
 		}
 		vfp_flush_hwstate(ti);
+		preempt_enable();
 	}
 
 	if (thumb && (it & 0xf)) {
