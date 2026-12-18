@@ -63,6 +63,7 @@ static struct vfsmount *shm_mnt;
 #include <linux/highmem.h>
 #include <linux/seq_file.h>
 #include <linux/magic.h>
+#include <linux/syscalls.h>
 
 #include <asm/uaccess.h>
 #include <asm/pgtable.h>
@@ -2833,3 +2834,54 @@ struct page *shmem_read_mapping_page_gfp(struct address_space *mapping,
 #endif
 }
 EXPORT_SYMBOL_GPL(shmem_read_mapping_page_gfp);
+
+/*
+ * S3NEO: memfd_create() without sealing. Android 11's ART needs it for the dual
+ * mapped JIT code cache of system_server, which may not use RWX memory. Asking
+ * for sealing gives -EINVAL, so callers fall back as on a kernel without memfd.
+ */
+#define S3NEO_MFD_CLOEXEC	0x0001U
+#define S3NEO_MFD_PREFIX	"memfd:"
+#define S3NEO_MFD_NAME_MAX	(NAME_MAX - (sizeof(S3NEO_MFD_PREFIX) - 1))
+
+SYSCALL_DEFINE2(memfd_create, const char __user *, uname_ptr, unsigned int, flags)
+{
+	struct file *file;
+	char *name;
+	long len;
+	int fd;
+
+	if (flags & ~S3NEO_MFD_CLOEXEC)
+		return -EINVAL;
+
+	name = kmalloc(NAME_MAX + 1, GFP_KERNEL);
+	if (!name)
+		return -ENOMEM;
+	strcpy(name, S3NEO_MFD_PREFIX);
+	len = strncpy_from_user(name + sizeof(S3NEO_MFD_PREFIX) - 1, uname_ptr,
+				S3NEO_MFD_NAME_MAX + 1);
+	if (len < 0) {
+		fd = -EFAULT;
+		goto out;
+	}
+	if (len > S3NEO_MFD_NAME_MAX) {
+		fd = -EINVAL;
+		goto out;
+	}
+
+	fd = get_unused_fd_flags((flags & S3NEO_MFD_CLOEXEC) ? O_CLOEXEC : 0);
+	if (fd < 0)
+		goto out;
+	file = shmem_file_setup(name, 0, VM_NORESERVE);
+	if (IS_ERR(file)) {
+		put_unused_fd(fd);
+		fd = PTR_ERR(file);
+		goto out;
+	}
+	file->f_mode |= FMODE_LSEEK | FMODE_PREAD | FMODE_PWRITE;
+	file->f_flags |= O_RDWR | O_LARGEFILE;
+	fd_install(fd, file);
+out:
+	kfree(name);
+	return fd;
+}
