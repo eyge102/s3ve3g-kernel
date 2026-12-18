@@ -45,6 +45,10 @@ struct thread_struct {
 	unsigned long		error_code;
 							/* debugging	  */
 	struct debug_info	debug;
+	/* S3NEO: emulated exclusive monitor (s3neo_v8atomics.c) */
+	unsigned long		s3neo_ex_addr;
+	unsigned long		s3neo_ex_size;
+	unsigned long long	s3neo_ex_val;
 };
 
 #define INIT_THREAD  {	}
