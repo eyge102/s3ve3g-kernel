@@ -6294,8 +6294,11 @@ static int __hdd_set_mac_address(struct net_device *dev, void *addr)
        return ret;
    }
 
-   memcpy(&pAdapter->macAddressCurrent, psta_mac_addr->sa_data, ETH_ALEN);
-   memcpy(dev->dev_addr, psta_mac_addr->sa_data, ETH_ALEN);
+   /* S3NEO: the firmware session was opened with the factory address and is never told about a new one,
+    * so with Android 10+ MAC randomization every reply (EAPOL first) went to another address. Keep the
+    * real address. Success is returned because the Wi-Fi HAL leaves the interface down after an error. */
+   if (memcmp(dev->dev_addr, psta_mac_addr->sa_data, ETH_ALEN))
+       pr_info("wlan: %s keeps its factory MAC address\n", dev->name);
 
    EXIT();
    return halStatus;
