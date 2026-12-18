@@ -363,6 +363,24 @@ void msm_cause_bite(void)
 }
 #endif
 
+/* S3NEO: what kept the watchdog work from running? Readable in last_kmsg */
+static void s3neo_show_cpus(void)
+{
+	struct task_struct *g, *p;
+
+	rcu_read_lock();
+	do_each_thread(g, p) {
+		if (!task_curr(p))
+			continue;
+		printk(KERN_ERR "s3neo: cpu%d runs %s pid %d tgid %d policy %u prio %d\n",
+			task_cpu(p), p->comm, p->pid, p->tgid, p->policy, p->prio);
+		sched_show_task(p);
+	} while_each_thread(g, p);
+	rcu_read_unlock();
+	printk(KERN_ERR "s3neo: online %lx, blocked tasks:\n", cpumask_bits(cpu_online_mask)[0]);
+	show_state_filter(TASK_UNINTERRUPTIBLE);
+}
+
 static irqreturn_t wdog_bark_handler(int irq, void *dev_id)
 {
 	struct msm_watchdog_data *wdog_dd = (struct msm_watchdog_data *)dev_id;
@@ -378,6 +396,9 @@ static irqreturn_t wdog_bark_handler(int irq, void *dev_id)
 		wdog_dd->last_pet, nanosec_rem / 1000);
 	if (wdog_dd->do_ipi_ping)
 		dump_cpu_alive_mask(wdog_dd);
+	__raw_writel(1, wdog_dd->base + WDT0_RST);
+	mb();
+	s3neo_show_cpus();
 	printk(KERN_INFO "Causing a watchdog bite!");
 	__raw_writel(1, wdog_dd->base + WDT0_BITE_TIME);
 	mb();
