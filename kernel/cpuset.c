@@ -93,6 +93,7 @@ struct cpuset {
 
 	unsigned long flags;		/* "unsigned long" so bitops work */
 	cpumask_var_t cpus_allowed;	/* CPUs allowed to tasks in cpuset */
+	cpumask_var_t cpus_requested;	/* S3NEO: as written by userspace, survives hotplug */
 	nodemask_t mems_allowed;	/* Memory Nodes allowed to tasks */
 
 	struct cpuset *parent;		/* my parent */
@@ -865,6 +866,7 @@ static int update_cpumask(struct cpuset *cs, struct cpuset *trialcs,
 			  const char *buf)
 {
 	struct ptr_heap heap;
+	static cpumask_t requested;	/* protected by cgroup_mutex */
 	int retval;
 	int is_load_balanced;
 
@@ -885,12 +887,20 @@ static int update_cpumask(struct cpuset *cs, struct cpuset *trialcs,
 		if (retval < 0)
 			return retval;
 
-		if (!cpumask_subset(trialcs->cpus_allowed, cpu_active_mask))
+		if (!cpumask_subset(trialcs->cpus_allowed, cpu_possible_mask))
 			return -EINVAL;
 	}
+	/* S3NEO: offline CPUs may be requested, they are added when they come up */
+	cpumask_copy(&requested, trialcs->cpus_allowed);
+	cpumask_and(trialcs->cpus_allowed, &requested, cpu_active_mask);
+	if (cpumask_empty(trialcs->cpus_allowed) && !cpumask_empty(&requested))
+		return -EINVAL;
 	retval = validate_change(cs, trialcs);
 	if (retval < 0)
 		return retval;
+	mutex_lock(&callback_mutex);
+	cpumask_copy(cs->cpus_requested, &requested);
+	mutex_unlock(&callback_mutex);
 
 	/* Nothing to do if the cpus didn't change */
 	if (cpumask_equal(cs->cpus_allowed, trialcs->cpus_allowed))
@@ -1832,6 +1842,8 @@ static void cpuset_post_clone(struct cgroup *cgroup)
 	mutex_lock(&callback_mutex);
 	cs->mems_allowed = parent_cs->mems_allowed;
 	cpumask_copy(cs->cpus_allowed, parent_cs->cpus_allowed);
+	cpumask_copy(cs->cpus_requested, parent_cs == &top_cpuset ?
+		     cpu_possible_mask : parent_cs->cpus_requested);
 	mutex_unlock(&callback_mutex);
 	return;
 }
@@ -1857,6 +1869,11 @@ static struct cgroup_subsys_state *cpuset_create(struct cgroup *cont)
 		kfree(cs);
 		return ERR_PTR(-ENOMEM);
 	}
+	if (!alloc_cpumask_var(&cs->cpus_requested, GFP_KERNEL)) {
+		free_cpumask_var(cs->cpus_allowed);
+		kfree(cs);
+		return ERR_PTR(-ENOMEM);
+	}
 
 	cs->flags = 0;
 	if (is_spread_page(parent))
@@ -1865,6 +1882,7 @@ static struct cgroup_subsys_state *cpuset_create(struct cgroup *cont)
 		set_bit(CS_SPREAD_SLAB, &cs->flags);
 	set_bit(CS_SCHED_LOAD_BALANCE, &cs->flags);
 	cpumask_clear(cs->cpus_allowed);
+	cpumask_clear(cs->cpus_requested);
 	nodes_clear(cs->mems_allowed);
 	fmeter_init(&cs->fmeter);
 	cs->relax_domain_level = -1;
@@ -1888,14 +1906,31 @@ static void cpuset_destroy(struct cgroup *cont)
 		update_flag(CS_SCHED_LOAD_BALANCE, cs, 0);
 
 	number_of_cpusets--;
+	free_cpumask_var(cs->cpus_requested);
 	free_cpumask_var(cs->cpus_allowed);
 	kfree(cs);
+}
+
+/* S3NEO: system_server moves apps between cpusets with CAP_SYS_NICE, same rule as the cpu controller */
+static int cpuset_allow_attach(struct cgroup *cgrp, struct cgroup_taskset *tset)
+{
+	const struct cred *cred = current_cred(), *tcred;
+	struct task_struct *task;
+
+	cgroup_taskset_for_each(task, cgrp, tset) {
+		tcred = __task_cred(task);
+		if (current != task && !capable(CAP_SYS_NICE) &&
+		    cred->euid != tcred->uid && cred->euid != tcred->suid)
+			return -EACCES;
+	}
+	return 0;
 }
 
 struct cgroup_subsys cpuset_subsys = {
 	.name = "cpuset",
 	.create = cpuset_create,
 	.destroy = cpuset_destroy,
+	.allow_attach = cpuset_allow_attach,
 	.can_attach = cpuset_can_attach,
 	.attach = cpuset_attach,
 	.populate = cpuset_populate,
@@ -2033,6 +2068,7 @@ static void scan_for_empty_cpusets(struct cpuset *root)
 	struct cpuset *child;	/* scans child cpusets of cp */
 	struct cgroup *cont;
 	static nodemask_t oldmems;	/* protected by cgroup_mutex */
+	static cpumask_t newcpus;	/* protected by cgroup_mutex */
 
 	list_add_tail((struct list_head *)&root->stack_list, &queue);
 
@@ -2044,8 +2080,14 @@ static void scan_for_empty_cpusets(struct cpuset *root)
 			list_add_tail(&child->stack_list, &queue);
 		}
 
+		/* S3NEO: requested CPUs that are online, so that they return after hotplug */
+		if (cp == &top_cpuset)
+			cpumask_and(&newcpus, cp->cpus_allowed, cpu_active_mask);
+		else
+			cpumask_and(&newcpus, cp->cpus_requested, cpu_active_mask);
+
 		/* Continue past cpusets with all cpus, mems online */
-		if (cpumask_subset(cp->cpus_allowed, cpu_active_mask) &&
+		if (cpumask_equal(cp->cpus_allowed, &newcpus) &&
 		    nodes_subset(cp->mems_allowed, node_states[N_HIGH_MEMORY]))
 			continue;
 
@@ -2053,8 +2095,7 @@ static void scan_for_empty_cpusets(struct cpuset *root)
 
 		/* Remove offline cpus and mems from this cpuset. */
 		mutex_lock(&callback_mutex);
-		cpumask_and(cp->cpus_allowed, cp->cpus_allowed,
-			    cpu_active_mask);
+		cpumask_copy(cp->cpus_allowed, &newcpus);
 		nodes_and(cp->mems_allowed, cp->mems_allowed,
 						node_states[N_HIGH_MEMORY]);
 		mutex_unlock(&callback_mutex);
