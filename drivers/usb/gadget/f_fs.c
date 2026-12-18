@@ -21,6 +21,11 @@
 #include <linux/blkdev.h>
 #include <linux/pagemap.h>
 #include <linux/export.h>
+#include <linux/aio.h>
+#include <linux/mmu_context.h>
+#include <linux/poll.h>
+#include <linux/uio.h>
+#include <linux/workqueue.h>
 #include <asm/unaligned.h>
 
 #include <linux/usb/composite.h>
@@ -732,6 +737,33 @@ static long ffs_ep0_ioctl(struct file *file, unsigned code, unsigned long value)
 	return ret;
 }
 
+/* S3NEO: Android 11's adbd polls ep0 for events */
+static unsigned int ffs_ep0_poll(struct file *file, poll_table *wait)
+{
+	struct ffs_data *ffs = file->private_data;
+	unsigned int mask = POLLWRNORM;
+
+	poll_wait(file, &ffs->ev.waitq, wait);
+	if (ffs_mutex_lock(&ffs->mutex, file->f_flags & O_NONBLOCK) < 0)
+		return mask;
+	switch (ffs->state) {
+	case FFS_READ_DESCRIPTORS:
+	case FFS_READ_STRINGS:
+		mask |= POLLOUT;
+		break;
+	case FFS_ACTIVE:
+		if (ffs->setup_state != FFS_NO_SETUP)
+			mask |= POLLIN | POLLOUT;
+		else if (ffs->ev.count)
+			mask |= POLLIN;
+		break;
+	case FFS_CLOSING:
+		break;
+	}
+	mutex_unlock(&ffs->mutex);
+	return mask;
+}
+
 static const struct file_operations ffs_ep0_operations = {
 	.owner =	THIS_MODULE,
 	.llseek =	no_llseek,
@@ -739,6 +771,7 @@ static const struct file_operations ffs_ep0_operations = {
 	.open =		ffs_ep0_open,
 	.write =	ffs_ep0_write,
 	.read =		ffs_ep0_read,
+	.poll =		ffs_ep0_poll,
 	.release =	ffs_ep0_release,
 	.unlocked_ioctl =	ffs_ep0_ioctl,
 };
@@ -936,6 +969,180 @@ ffs_epfile_read(struct file *file, char __user *buf, size_t len, loff_t *ptr)
 	return ffs_epfile_io(file, buf, len, 1);
 }
 
+/*
+ * S3NEO: asynchronous endpoint I/O (io_submit), which Linux has since 3.15 and
+ * Android 11's adbd requires.  Every kiocb owns one usb_request; the result is
+ * copied and reported from an ordered workqueue.
+ */
+struct ffs_aio {
+	struct kiocb		*iocb;
+	struct ffs_data		*ffs;
+	struct usb_ep		*ep;
+	struct usb_request	*req;
+	const struct iovec	*iov;	/* belongs to iocb */
+	unsigned long		nr_segs;
+	size_t			len;
+	int			read;
+	struct work_struct	work;
+	char			*buf;
+};
+
+static struct workqueue_struct *ffs_aio_wq;
+
+static int ffs_aio_copy(struct ffs_aio *p, size_t len, int to_user)
+{
+	char *buf = p->buf;
+	unsigned long i;
+
+	for (i = 0; i < p->nr_segs && len; i++) {
+		size_t n = min_t(size_t, len, p->iov[i].iov_len);
+
+		if (to_user ? copy_to_user(p->iov[i].iov_base, buf, n) :
+			      copy_from_user(buf, p->iov[i].iov_base, n))
+			return -EFAULT;
+		buf += n;
+		len -= n;
+	}
+	return 0;
+}
+
+static void ffs_aio_work(struct work_struct *work)
+{
+	struct ffs_aio *p = container_of(work, struct ffs_aio, work);
+	struct kiocb *iocb = p->iocb;
+	struct mm_struct *mm = iocb->ki_ctx->mm;
+	int ret = p->req->status ? p->req->status : p->req->actual;
+
+	if (p->read && ret > 0) {
+		if (ret > p->len) {
+			ret = -EOVERFLOW;
+		} else {
+			use_mm(mm);
+			if (ffs_aio_copy(p, ret, 1))
+				ret = -EFAULT;
+			unuse_mm(mm);
+		}
+	}
+
+	/* ffs_aio_cancel() looks at p under this lock */
+	spin_lock_irq(&p->ffs->eps_lock);
+	iocb->private = NULL;
+	spin_unlock_irq(&p->ffs->eps_lock);
+
+	usb_ep_free_request(p->ep, p->req);
+	kfree(p->buf);
+	kfree(p);
+	aio_complete(iocb, ret, ret);
+}
+
+/* may run inside usb_ep_dequeue() with eps_lock held: no locks here */
+static void ffs_aio_done(struct usb_ep *ep, struct usb_request *req)
+{
+	struct ffs_aio *p = req->context;
+
+	queue_work(ffs_aio_wq, &p->work);
+}
+
+static int ffs_aio_cancel(struct kiocb *iocb, struct io_event *e)
+{
+	struct ffs_epfile *epfile = iocb->ki_filp->private_data;
+	struct ffs_aio *p;
+	unsigned long flags;
+	int ret = -EINVAL;
+
+	spin_lock_irqsave(&epfile->ffs->eps_lock, flags);
+	kiocbSetCancelled(iocb);
+	p = iocb->private;
+	if (p)
+		ret = usb_ep_dequeue(p->ep, p->req);
+	spin_unlock_irqrestore(&epfile->ffs->eps_lock, flags);
+	aio_put_req(iocb);
+	return ret;
+}
+
+static ssize_t ffs_aio_submit(struct kiocb *iocb, const struct iovec *iov,
+			      unsigned long nr_segs, int read)
+{
+	struct ffs_epfile *epfile = iocb->ki_filp->private_data;
+	struct ffs_data *ffs = epfile->ffs;
+	struct ffs_aio *p;
+	ssize_t ret = -ENOMEM;
+	size_t size;
+
+	if (is_sync_kiocb(iocb))
+		return -EINVAL;
+	if (atomic_read(&epfile->error) || ffs->state != FFS_ACTIVE)
+		return -ENODEV;
+
+	p = kzalloc(sizeof *p, GFP_KERNEL);
+	if (!p)
+		return -ENOMEM;
+	p->iocb    = iocb;
+	p->ffs     = ffs;
+	p->iov     = iov;
+	p->nr_segs = nr_segs;
+	p->read    = read;
+	p->len     = iov_length(iov, nr_segs);
+	INIT_WORK(&p->work, ffs_aio_work);
+
+	size = read ? round_up(p->len, 1024) : p->len;
+	p->buf = kmalloc(max_t(size_t, size, 1), GFP_KERNEL);
+	if (!p->buf)
+		goto free;
+	if (!read) {
+		ret = ffs_aio_copy(p, p->len, 0);
+		if (ret)
+			goto free;
+	}
+
+	spin_lock_irq(&ffs->eps_lock);
+	ret = -ENODEV;
+	if (!epfile->ep || !epfile->ep->ep)
+		goto unlock;
+	ret = -EINVAL;
+	if (!read == !epfile->in)	/* wrong direction */
+		goto unlock;
+	p->ep = epfile->ep->ep;
+	p->req = usb_ep_alloc_request(p->ep, GFP_ATOMIC);
+	ret = -ENOMEM;
+	if (!p->req)
+		goto unlock;
+	p->req->buf      = p->buf;
+	p->req->length   = size;
+	p->req->context  = p;
+	p->req->complete = ffs_aio_done;
+
+	iocb->private   = p;
+	iocb->ki_cancel = ffs_aio_cancel;
+	ret = usb_ep_queue(p->ep, p->req, GFP_ATOMIC);
+	if (!ret) {
+		spin_unlock_irq(&ffs->eps_lock);
+		return -EIOCBQUEUED;
+	}
+	iocb->private   = NULL;
+	iocb->ki_cancel = NULL;
+	usb_ep_free_request(p->ep, p->req);
+	ret = -EIO;
+unlock:
+	spin_unlock_irq(&ffs->eps_lock);
+free:
+	kfree(p->buf);
+	kfree(p);
+	return ret;
+}
+
+static ssize_t ffs_epfile_aio_read(struct kiocb *iocb, const struct iovec *iov,
+				   unsigned long nr_segs, loff_t pos)
+{
+	return ffs_aio_submit(iocb, iov, nr_segs, 1);
+}
+
+static ssize_t ffs_epfile_aio_write(struct kiocb *iocb, const struct iovec *iov,
+				    unsigned long nr_segs, loff_t pos)
+{
+	return ffs_aio_submit(iocb, iov, nr_segs, 0);
+}
+
 static int
 ffs_epfile_open(struct inode *inode, struct file *file)
 {
@@ -1035,6 +1242,8 @@ static const struct file_operations ffs_epfile_operations = {
 	.open =		ffs_epfile_open,
 	.write =	ffs_epfile_write,
 	.read =		ffs_epfile_read,
+	.aio_read =	ffs_epfile_aio_read,
+	.aio_write =	ffs_epfile_aio_write,
 	.release =	ffs_epfile_release,
 	.unlocked_ioctl =	ffs_epfile_ioctl,
 };
@@ -1297,6 +1506,10 @@ static int functionfs_init(void)
 
 	ENTER();
 
+	ffs_aio_wq = alloc_ordered_workqueue("ffs_aio", 0);
+	if (!ffs_aio_wq)
+		return -ENOMEM;
+
 	ret = register_filesystem(&ffs_fs_type);
 	if (likely(!ret))
 		pr_info("file system registered\n");
@@ -1312,6 +1525,7 @@ static void functionfs_cleanup(void)
 
 	pr_info("unloading\n");
 	unregister_filesystem(&ffs_fs_type);
+	destroy_workqueue(ffs_aio_wq);
 }
 
 
