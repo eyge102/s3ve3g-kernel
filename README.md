@@ -9,7 +9,7 @@ Kernel source of the **One UI 3.1 (Android 11) port for the Galaxy S3 Neo** (GT-
 
 Based on LineageOS
 [android_kernel_samsung_msm8226](https://github.com/LineageOS/android_kernel_samsung_msm8226)
-`lineage-16.0` (commit `8861784d`, Linux 3.4.113),
+`lineage-16.0` (commit `8861784d`, Linux 3.4.113)
 
 ## Build
 
