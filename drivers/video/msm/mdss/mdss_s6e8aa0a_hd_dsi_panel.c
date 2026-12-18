@@ -839,10 +839,6 @@ static int prepare_brightness_control_cmd_array(int lcd_type, int bl_level)
 		samsung_panel_gamma_update_cmds[0].dchdr.dlen;
 	cmd_size++;
 
-	combined_ctrl[cmd_size].payload = gamma_set_update;
-	combined_ctrl[cmd_size].dchdr.dlen = sizeof(gamma_set_update);
-	cmd_size++;
-
 	if (cmds_send_flag & 0x1) {
 		// aid change
 		combined_ctrl[cmd_size].payload = panel_cond_aid_ref;
@@ -862,6 +858,14 @@ static int prepare_brightness_control_cmd_array(int lcd_type, int bl_level)
 			samsung_panel_elvss_update_cmds[0].dchdr.dlen;
 		cmd_size++;
 	}
+
+	/*
+	 * S3NEO: latch the new gamma last.  It was latched before the duty
+	 * (AID) and ELVSS belonging to it, so one frame could flash.
+	 */
+	combined_ctrl[cmd_size].payload = gamma_set_update;
+	combined_ctrl[cmd_size].dchdr.dlen = sizeof(gamma_set_update);
+	cmd_size++;
 
 	mpd.combined_ctrl.size = cmd_size;
 
