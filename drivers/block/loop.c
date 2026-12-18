@@ -386,13 +386,29 @@ static int
 lo_receive(struct loop_device *lo, struct bio *bio, int bsize, loff_t pos)
 {
 	struct bio_vec *bvec;
+	struct file *file = lo->lo_backing_file;
+	pgoff_t first = pos >> PAGE_CACHE_SHIFT;
+	pgoff_t last = (pos + bio->bi_size - 1) >> PAGE_CACHE_SHIFT;
 	ssize_t s;
-	int i;
+	int i, ret = 0;
+
+	/*
+	 * S3NEO: the loop device has its own readahead and page cache. Read
+	 * just this bio from the backing file and drop the second copy below
+	 * (dirty pages are skipped).
+	 */
+	if (bio->bi_size) {
+		file->f_mode |= FMODE_RANDOM;
+		force_page_cache_readahead(file->f_mapping, file, first,
+					   last - first + 1);
+	}
 
 	bio_for_each_segment(bvec, bio, i) {
 		s = do_lo_receive(lo, bvec, bsize, pos);
-		if (s < 0)
-			return s;
+		if (s < 0) {
+			ret = s;
+			break;
+		}
 
 		if (s != bvec->bv_len) {
 			zero_fill_bio(bio);
@@ -400,7 +416,11 @@ lo_receive(struct loop_device *lo, struct bio *bio, int bsize, loff_t pos)
 		}
 		pos += bvec->bv_len;
 	}
-	return 0;
+	if (bio->bi_size) {
+		lru_add_drain();	/* pagevecs hold a reference */
+		invalidate_mapping_pages(file->f_mapping, first, last);
+	}
+	return ret;
 }
 
 static int do_bio_filebacked(struct loop_device *lo, struct bio *bio)
